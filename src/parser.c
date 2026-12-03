@@ -14,7 +14,7 @@ void parse_DPparams(MotorParams_t* MP){
 	MP->system_voltage = Para1[0];
 	MP->battery_current_max=Para1[1]*1000;
 	MP->max_voltage = Para1[2];
-	MP->pas_direction=Para1[5];//Undervoltage Recovery field
+	MP->battery_capacity=Para1[7]+(Para1[8]<<8);
 	MP->freerun_flag=Para1[10]; //Limp Mode SoC Limit field
 	MP->phase_current_max=Para1[9]*1000/CAL_I; //uses field Max Current on Low Charge
 	MP->gear_ratio=Para1[19];
@@ -67,7 +67,8 @@ void parse_MOparams(MotorParams_t* MP){
 	Para1[2] = MP->max_voltage;
 	Para1[3] = (MP->voltage_min*CAL_BAT_V)&0xFF;
 	Para1[4] = ((MP->voltage_min*CAL_BAT_V)>>8)&0xFF;
-	Para1[5]= MP->pas_direction;
+	Para1[7]= (MP->battery_capacity)&0xFF;
+	Para1[8]= ((MP->battery_capacity)>>8)&0xFF;
 	Para1[9]= (MP->phase_current_max*CAL_I/1000);
 	Para1[10]= MP->freerun_flag;
 	Para1[12]= MP->Cadence_exponent;
@@ -114,6 +115,10 @@ void InitEEPROM(MotorParams_t* MP){
 	MP->TS_coeff=TS_COEF;
 	MP->MagicNumber=202;
 	MP->pas_direction=0;
+	MP->battery_capacity=800;
+	MP->prev_voltage=0;
+	MP->prev_charge=0;
+	MP->soc_mode=0;
 	MP->freerun_flag=0;
 	MP->battery_current_max=BATTERYCURRENT_MAX;
 	MP->gear_ratio=GEAR_RATIO;

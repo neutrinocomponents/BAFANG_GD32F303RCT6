@@ -41,13 +41,14 @@ uint16_t adc_value[9];
 #define FMC_PAGE_SIZE           ((uint16_t)0x800U)
 #define FMC_WRITE_START_ADDR    ((uint32_t)0x0803F000U) //Page 126, Page size 2kB
 #define FMC_WRITE_END_ADDR      ((uint32_t)0x0803F800U) //just one page
-//#define FMC_OFFSET_PARA0      	((uint32_t)28) //starts after hall angles
-//#define FMC_OFFSET_PARA1      	FMC_OFFSET_PARA0 + ((uint32_t)64) //starts after Para1
-//#define FMC_OFFSET_PARA2      	FMC_OFFSET_PARA1 + ((uint32_t)64) //starts after Para1
 #define FMC_OFFSET_MP			((uint32_t)28) //starts after hall angles
+
+#define SOC_WRITE_START_ADDR    ((uint32_t)0x0803E800U) //Page 125, Page size 2kB for storing the used watthours
+#define SOC_WRITE_END_ADDR      ((uint32_t)0x0803F000U) //just one page
+
 uint32_t *ptrd;
 uint32_t address = 0x00000000U;
-uint32_t data0   = 0x01234567U;
+
 /* calculate the number of page to be programmed/erased */
 uint32_t PageNum = (FMC_WRITE_END_ADDR - FMC_WRITE_START_ADDR) / FMC_PAGE_SIZE;
 /* calculate the number of words to be programmed/erased */
@@ -71,6 +72,7 @@ FlagStatus start_running=0;
 uint16_t auto_off_counter=0;
 uint16_t test_run_counter=0;
 uint16_t down_button_counter=0;
+int32_t i_q_setpoint_cumulated=0;
 
 void nvic_config(void);
 void led_config(void);
@@ -91,7 +93,8 @@ int32_t speed_PLL (int32_t ist, int32_t soll, uint8_t speedadapt);
 void runPIcontrol(void);
 void autodetect(void);
 int32_t map (int32_t x, int32_t in_min, int32_t in_max, int32_t out_min, int32_t out_max);
-int32_t map_exp (int32_t x, int32_t in_min, int32_t in_max, int32_t out_min, int32_t out_max);
+float map_exp (int32_t x, int32_t in_min, int32_t in_max, int32_t out_min, int32_t out_max, float pow);
+float speed_pi_control(int16_t setpoint);
 void get_standstill_position();
 void dyn_adc_state(q31_t angle);
 void fmc_program_hall_angles(void);
@@ -105,7 +108,8 @@ fmc_state_enum fmc_multi_word_program(uint32_t offset, uint8_t* data, uint8_t wo
 void write_virtual_eeprom(void);
 void read_virtual_eeprom(void);
 uint8_t interpolate_assistfactor(void);
-int8_t calculate_SOC(uint16_t voltage, uint8_t cells_in_series);
+int8_t calculate_SOC(uint16_t voltage);
+int8_t calculate_SOC_CC(void);
 void print_debug_on_CAN(void);
 void Speed_processing(void);
 uint16_t map_rezi(int32_t actual_value, int32_t actual_time, int32_t timeout, int32_t decay_base);
@@ -137,6 +141,7 @@ uint8_t ui8_hall_state_old=0;
 uint8_t ui8_hall_case=0;
 uint32_t uint32_tics_filtered=128000;
 uint16_t uint16_cadence_filtered=0;
+uint16_t cadence_cumulated=0;
 uint8_t ui8_overflow_flag=0;
 uint8_t ui8_SPEED_control_flag=0;
 uint32_t voltage_raw_cumulated=0;
@@ -183,8 +188,17 @@ int32_t q31_angle_per_tic=0;
 //Rotor angle scaled from degree to q31 for arm_math. -180Ã‚Â°-->-2^31, 0Ã‚Â°-->0, +180Ã‚Â°-->+2^31
 const int32_t deg_30 = 357913941;
 uint16_t switchtime[3];
+uint16_t ui16_erps_cumulated=0;
 uint16_t ui16_erps=0;
+uint16_t ui16_erps_cumulated2=0;
+uint16_t ui16_erps2=0;
+int16_t ui16_erps_acc=0;
 uint16_t ui16_erps_counter=0;
+FlagStatus TC_flag=0;	//traction control
+float watt_seconds_used=0;
+
+uint8_t Kv_constant=18; //for M560
+
 uint16_t mapped_throttle=0;
 //uint16_t mapped_throttle2=0;
 uint16_t mapped_torque=0;
@@ -192,10 +206,10 @@ uint16_t mapped_torque2=0;
 uint16_t start_current=0;
 uint16_t start_current2=0;
 int16_t start_current_mult=0;
-uint16_t rotor_speed=0;
-uint16_t rotor_speed_cumulated=0;
-uint16_t rotor_pos_old=0;
-uint16_t rotor_pos_new=0;
+//uint16_t rotor_speed=0;
+//uint16_t rotor_speed_cumulated=0;
+//uint16_t rotor_pos_old=0;
+//uint16_t rotor_pos_new=0;
 char char_dyn_adc_state_old=1;
 int16_t i16_ph1_current=0;
 int16_t i16_ph2_current=0;
@@ -219,6 +233,9 @@ int32_t bat_I_offset=0;
 uint32_t Speedx100_cumulated=0;
 uint32_t torque_cumulated=0;
 uint8_t array_temp[88];
+float speed_i=0;
+uint16_t temp=0;
+uint8_t cells_in_series=13;
 
 uint8_t level_to_array_element[10]={0,0,1,0,2,0,3,0,4,5}; //map assist Level to array element
 uint16_t Poll_commands[3]={0x3201,0x3200,0x3205};
@@ -227,6 +244,8 @@ int32_t ic1value = 0,AngleFromPWM = 0;
 __IO uint16_t dutycycle = 0;
 __IO uint16_t frequency = 0;
 
+float torque_cadence_coeff=1;
+FlagStatus alarm_temperature=0;
 
 
 /*!
@@ -343,6 +362,7 @@ int main(void)
 	MS.offroadtics=0;
 	MS.pushassist_flag=RESET;
 	MS.distance_since_startup=0;
+	MS.error_code=0;
 
 	MP.pulses_per_revolution = PULSES_PER_REVOLUTION;
 	MP.wheel_cirumference = WHEEL_CIRCUMFERENCE;
@@ -355,6 +375,7 @@ int main(void)
 	MP.Override_Duration=8000;
 	MP.decay_base=16;
 	MP.pas_direction=0;
+	MP.soc_mode=0;
 
 	//init PI structs
 	PI_id.gain_i=I_FACTOR_I_D;
@@ -387,20 +408,28 @@ int main(void)
     	reg_ADC_flag=0;
     }
 
-    get_torque_correction();
-
-
     while((adc_value[1])>3000);//safety for bricked throttle
 
 	helper_cadence=((float)1.0/((float)1.0+(float)MP.Cadence_exponent));
-	helper_throttle= (float)MP.throttle_exponent/100.0;
-    //autodetect();
+	helper_throttle= (float)MP.throttle_exponent/100.0f;
+
+	cells_in_series=(uint8_t)((float)MP.system_voltage/3.6f);
+
+	for (int i = 0; i < 3000; i++){
+		fwdgt_counter_reload();
+		while(!reg_ADC_flag)
+			reg_ADC_processing();
+		}
+
+	if(MS.Voltage-MP.prev_voltage>150*cells_in_series)//The battery has been charged since the last time.
+		MP.prev_charge=MP.battery_capacity*(100-calculate_SOC(MS.Voltage))/100;
 
 	get_current_correction();
+	get_torque_correction();
 
-    while (1){
+	while (1){
     	fwdgt_counter_reload();
-    	temp1++;
+
 #if (DISPLAY_TYPE == DISPLAY_TYPE_BAFANG)
     	if(receive_flag){
     		receive_flag = RESET;
@@ -408,7 +437,7 @@ int main(void)
     	}
 
 #endif
-    	if(offroadcounter>8000){
+    	if(offroadcounter>6000){
     		offroadcode=0;
     		MS.offroadtics=0;
     	}
@@ -446,18 +475,37 @@ int main(void)
         	MS.ext_boost_duration=MP.ext_boost_duration[level_to_array_element[MS.assist_level]];
         	MS.ext_boost_strength=MP.ext_boost_strength[level_to_array_element[MS.assist_level]];
 
+        	if(offroadcode==0){
+        		offroadcode+=pow(10,MS.offroadtics)*assist_level_old;
+        		MS.offroadtics++;
+        	}
         	offroadcode+=pow(10,MS.offroadtics)*MS.assist_level;
         	MS.offroadtics++;
 
-        	if(offroadcode==MP.MagicNumber){
+
+        	if(offroadcode==MP.MagicNumber) {
         		MS.offroadflag=!MS.offroadflag;
-        		if(MS.offroadflag)MS.offroadtics=90;
-        		else MS.offroadtics=80;
+        		if(MS.offroadflag)MS.offroadtics=9;
+        		else MS.offroadtics=8;
         	}
-        	if(offroadcode==2424){
-        	      display_cal++;
-        	      if(display_cal>4)display_cal=0;
-        	      MS.offroadtics=display_cal*10+10;
+        	switch (offroadcode){
+        		case 242: {//switch calories field information
+        			display_cal++;
+        			if(display_cal>4)display_cal=0;
+        			MS.offroadtics=display_cal*10+10;
+        			break;
+        		}
+        		case 464: {//voltage or % in SOC
+        			MP.soc_mode++;
+        			if(MP.soc_mode>2)MP.soc_mode=0;
+        			MS.offroadtics=11+MP.soc_mode;
+        			break;
+        		}
+        		case 686: {//reset couloumb counter
+        			MP.prev_charge=MP.battery_capacity*(100-calculate_SOC(MS.Voltage))/100;
+        			watt_seconds_used=0;
+        			MS.offroadtics=55;
+        		}
         	}
         	offroadcounter=0;
 
@@ -465,13 +513,13 @@ int main(void)
 
     	}
 
-    	if(MS.Speedx100>500 && iabs(MS.torque_on_crank-750)>100 && PAS_counter>2000 && recalibration_flag)  get_torque_correction();
+    	if(MS.Speedx100>1000 && iabs(MS.torque_on_crank-750)>150 && PAS_counter>2000 && recalibration_flag)  get_torque_correction();
     	if(MS.cadence>40) recalibration_flag=1;
 
-            if (slow_loop_counter > 200){ //slow loop every 500ms, Timer1 @4kHz interrupt frequency
+            if (slow_loop_counter > 200){ //slow loop every 50ms, Timer1 @4kHz interrupt frequency
             	gd_eval_led_toggle(LED2);
 
-            	if(MS.Speedx100>0) auto_off_counter=0;
+            	if(MS.Speedx100>0 ||  MS.i_q_setpoint>10) auto_off_counter=0;
             	else auto_off_counter++;
 
 #ifdef PRINTDEBUG_UART
@@ -483,24 +531,41 @@ int main(void)
 #ifdef PRINTDEBUG_CAN
             	print_debug_on_CAN();
 #endif
-//            	if((Overrun_strength-mapped_torque)>>3>0){
-//            		Overrun_strength-=(Overrun_strength-mapped_torque)>>3;
-//            	}
-            	temp2=temp1;
-            	temp1=0;
+
+            	watt_seconds_used+=MS.Battery_Current*MS.Voltage*0.00000005; //*1/(1000*1000*20) ,mA to A, mV to V, 20Hz
+
             	if(pollnumber>2)pollnumber=0;
             	sendCAN_Poll(&MP,&MS,Poll_commands[pollnumber]);
             	pollnumber++;
+
+            	//MS.error_code=5;
+            	//sendCAN_Poll(&MP,&MS,0x6007);
+
             	MS.int_Temperature = T_NTC(adc_value[6]);
-            	MS.SOC = calculate_SOC(MS.Voltage, (uint8_t) ((float)MP.system_voltage/3.6));
-            	//toggle speed pin
-            	//gpio_bit_write(GPIOB, GPIO_PIN_0,(bit_status)(1-gpio_input_bit_get(GPIOB, GPIO_PIN_0)));
-            	if(Speed_counter>12000/MP.pulses_per_revolution) MS.Speedx100=0;
+
+            	switch(MP.soc_mode){
+            	case 0: MS.SOC = calculate_SOC_CC(); break;
+            	case 1: MS.SOC = MS.Voltage/(100*cells_in_series);break;
+            	case 2: MS.SOC = calculate_SOC(MS.Voltage);
+            	}
+
+            	if(Speed_counter>10000/MP.pulses_per_revolution) {
+            		MS.Speedx100=0;
+            		Speedx100_cumulated=0;
+            		ui16_erps=0;
+            		ui16_erps2=0;
+            		ui16_erps_cumulated=0;
+            		ui16_erps_cumulated2=0;
+            	}
+
 				slow_loop_counter = 0;
 				#if (BOOTLOADER!= 0)
 					if(adc_value[5]<2800)shutoffcounter++; //raw value is 4095 without button pressed, about 3300 with "down" button pressed and about 2400 with on/off button pressed.
 					else shutoffcounter=0;
 					if(shutoffcounter>10 || auto_off_counter>12000){
+						MP.prev_voltage=MS.Voltage;
+						MP.prev_charge=	MP.prev_charge+(uint16_t)(watt_seconds_used/3600.0f);
+						write_virtual_eeprom();
 						timer_primary_output_config(TIMER0,DISABLE); //stop PWM output
 						GPIO_BC(GPIOB) = GPIO_PIN_4; //reset Pin4 from Bootloader
 						GPIO_BC(GPIOB) = GPIO_PIN_5; // Display off
@@ -512,11 +577,16 @@ int main(void)
 
             if(MS.i_q_setpoint){
             	if(!ui_8_PWM_ON_Flag){
+            		if(Kv_constant){ //avoid division by zero, if Kv is not detected yet.
+            			PI_iq.integral_part=((MP.reverse*(ui16_erps<<10)*_T)/(Kv_constant*MS.Voltage))<<PI_iq.shift; //preload integral part if motor is running
+            			PI_iq.out=PI_iq.integral_part;
+            		}
 					timer_primary_output_config(TIMER0,ENABLE);
 					uint16_half_rotation_counter=0;
 					ui_8_PWM_ON_Flag=1;
             	}
             }
+
             if(uint16_half_rotation_counter>4000) {
             	if(ui_8_PWM_ON_Flag){
 					timer_channel_output_pulse_value_config(TIMER0,TIMER_CH_0,_T>>1);
@@ -525,8 +595,9 @@ int main(void)
 					timer_primary_output_config(TIMER0,DISABLE); //Disable PWM if motor is not turning
 					ui_8_PWM_ON_Flag=0;
 					i8_recent_rotor_direction=0;
-
             	}
+            	PI_iq.integral_part=0;
+            	PI_id.integral_part=0;
             }//end half rotation counter
 
 
@@ -1150,7 +1221,15 @@ void TIMER3_IRQHandler(void) //Z-signal processing
         	Z_position=q31_rotorposition_absolute/5237765;
         }
         TIMER_CNT(TIMER3) = 0;
-        ui16_erps=4000*5/(ui16_erps_counter);//4kHz counterfrequency, 5 polepairs, only one interrupt per mechanical revolution
+
+        ui16_erps_cumulated-=ui16_erps_cumulated>>4;
+        ui16_erps_cumulated+=4000*5/(ui16_erps_counter);//4kHz counterfrequency, 5 polepairs, only one interrupt per mechanical revolution
+        ui16_erps=ui16_erps_cumulated>>4;
+        ui16_erps_cumulated2-=ui16_erps_cumulated2>>2;
+        ui16_erps_cumulated2+=4000*5/(ui16_erps_counter);//4kHz counterfrequency, 5 polepairs, only one interrupt per mechanical revolution
+        ui16_erps2=ui16_erps_cumulated2>>2;
+        ui16_erps_acc=ui16_erps2-ui16_erps;
+
         ui16_erps_counter=0;
         uint16_full_rotation_counter=0;
         uint16_half_rotation_counter=0;
@@ -1187,6 +1266,10 @@ void TIMER4_IRQHandler(void) // PWM position reading from Encoder
 void EXTI10_15_IRQHandler(void)
 {
     if(RESET != exti_interrupt_flag_get(EXTI_11)) {
+    	if(MS.hall_angle_detect_flag>1){ //detect quadrature PAS setup during autodetect.
+    		if(gpio_input_bit_get(GPIOC,GPIO_PIN_10)) MP.pas_direction++;
+    					else MP.pas_direction--;
+    	}
     	PAS_flag = 1;
         exti_interrupt_flag_clear(EXTI_11);
     }
@@ -1208,8 +1291,9 @@ void PAS_processing(void)
 		else
 			MS.cadence=0;
 
-		uint16_cadence_filtered-=uint16_cadence_filtered>>3;
-		uint16_cadence_filtered+=MS.cadence;
+		cadence_cumulated-=cadence_cumulated>>4;
+		cadence_cumulated+=MS.cadence;
+		uint16_cadence_filtered=cadence_cumulated>>4;
 
 		PAS_flag = 0;
 		backward_pin=gpio_input_bit_get(GPIOC,GPIO_PIN_10);
@@ -1234,14 +1318,15 @@ void PAS_processing(void)
 			}
 		}
 
-		torque_cumulated-=torque_cumulated>>MS.TQfilter;
+		torque_cadence_coeff=(100.0f+(float)MS.cadence)/100.0f+(2300+((float)MS.torque_on_crank-(float)tq_threshold))/2300.0f;
+		torque_cumulated-=(uint16_t)((torque_cumulated>>MS.TQfilter)*torque_cadence_coeff);
 		if(MS.torque_on_crank>tq_threshold){
-			torque_cumulated+=(MS.torque_on_crank-750);
+			torque_cumulated+=(uint32_t)(((MS.torque_on_crank-tq_threshold+50)>>MS.TQfilter)*torque_cadence_coeff);
 		}
 		//Power=2*Pi*speed*torque, calibration factors: rpm to 1/s for cadence: /60, mV to Nm: 750 to 3200 --> 0 to 80 Nm. (from Bafang data sheet)
-		MS.torque_filtered=(torque_cumulated>>MS.TQfilter);
+		MS.torque_filtered=torque_cumulated;
 
-		MS.p_human=(uint16_t)((float)(MS.cadence*MS.torque_filtered)*0.00342); //in Watt
+		MS.p_human=(uint16_t)((float)(uint16_cadence_filtered*MS.torque_filtered)*0.00342); //in Watt
 
 		PAS_counter=0;
 	}
@@ -1255,7 +1340,7 @@ void Speed_processing(void)
 		MS.Speedx100=Speedx100_cumulated/MP.pulses_per_revolution;
 		Speed_counter=0;
 		Speed_flag=0;
-		MS.distance_since_startup+=MP.wheel_cirumference/(MP.pulses_per_revolution*1000); //in m
+		MS.distance_since_startup+=MP.wheel_cirumference/(MP.pulses_per_revolution); //in mm
 	}
 }
 
@@ -1270,14 +1355,22 @@ void reg_ADC_processing(void)
 	voltage_raw_filtered=voltage_raw_cumulated>>4;
 	MS.Voltage=voltage_raw_filtered*CAL_BAT_V;//Battery voltage in mV
 
+	MS.torque_on_crank=(((adc_value[2])*3300)>>12)+torque_offset_correction; //map ADC value to mV
+		if(MS.torque_on_crank>tq_threshold&&PAS_counter<MP.PAS_timeout)torque_counter=0;//reset counter, if pressure on pedal and pedals rotating
+
+	MS.range=corrections*100;
+
 	switch (display_cal) //read in according to state
 			{
 			case 0: MS.calories=MS.int_Temperature; break;
-			case 1: MS.calories=MS.torque_on_crank;break;
+			case 1: MS.calories=(uint16_t)MS.i_q_setpoint;break;
 			case 2: MS.calories=MS.p_human;break;
-			case 3: MS.calories=map_exp(adc_value[1], MP.throttle_offset, MP.throttle_max, 0, 1000);break;
-			case 4: MS.calories=(uint16_t)MS.i_q_setpoint_temp;
+			case 3: MS.calories=map_exp(adc_value[1], MP.throttle_offset, MP.throttle_max, 0, 1000, helper_throttle);break;
+			case 4: MS.calories=MS.torque_on_crank;
 	}
+	//MS.calories=iabs(ui16_erps_acc);
+	//MS.calories=(uint16_t)out;
+	//MS.calories=(uint16_t)watt_seconds_used/3600; //Ws to Wh
 	//MS.calories=offroadcode;
 	//MS.calories=iabs(MS.Battery_Current);
 	//MS.calories=iabs(torque_offset_correction);
@@ -1287,22 +1380,19 @@ void reg_ADC_processing(void)
 	//MS.calories=Backwards_counter;
 	//MS.calories=start_current_mult;
 	//MS.calories=rotor_speed;
-	//MS.calories=Z_position;
+	//MS.calories=temp;
 
-	MS.torque_on_crank=(((adc_value[2])*3300)>>12)+torque_offset_correction; //map ADC value to mV
-	if(MS.torque_on_crank>tq_threshold&&PAS_counter<MP.PAS_timeout)torque_counter=0;//reset counter, if pressure on pedal and pedals rotating
 
-	MS.range=corrections*100;
 
-	rotor_pos_new=(int32_t)TIMER_CNT(TIMER2);
+	/*rotor_pos_new=(int32_t)TIMER_CNT(TIMER2);
 	rotor_speed_cumulated=rotor_pos_new-rotor_pos_old;
 	if(rotor_speed_cumulated>=0){
 		rotor_speed-=rotor_speed>>6;
 		rotor_speed+=rotor_speed_cumulated>>6;
 	}
-	rotor_pos_old=rotor_pos_new;
+	rotor_pos_old=rotor_pos_new;*/
 
-	slow_loop_counter ++;
+	slow_loop_counter++;
     if(torque_counter<64000)torque_counter++;
     if(PAS_counter<64000)PAS_counter++;
     if(Speed_counter<64000)Speed_counter++;
@@ -1315,24 +1405,31 @@ void reg_ADC_processing(void)
     if(adc_value[5]>3000 && adc_value[5]<3500 && down_button_counter<64000) down_button_counter++; //raw value is 4095 without button pressed, about 3300 with "down" button pressed and about 2400 with on/off button pressed.
     	else down_button_counter=0;
 
-    MS.i_q_setpoint = update_setpoint();
+    i_q_setpoint_cumulated-=i_q_setpoint_cumulated>>8;
+    i_q_setpoint_cumulated+=update_setpoint()<<4;
+    MS.i_q_setpoint = i_q_setpoint_cumulated>>12;
+
+    if(PAS_counter>300)
+    	Backwards_counter=0;
 
     if(PAS_counter>1000) {
-    	Backwards_counter=0;
+    	//Backwards_counter=0;
     	MS.cadence=0;
+    	torque_cumulated=0;
+    	cadence_cumulated=0;
     }
 
     if (torque_counter>4000 && !Overrun_flag && MS.i_q_setpoint==0){ //reset after one second without torque on the pedal
 		Backwards_counter=0;
-		start_flag3=0;
+		//start_flag3=0;
 		MS.cadence=0;
 		MS.p_human=0;
 		uint16_cadence_filtered=0;
 		torque_cumulated=0;
-		/*if (!MS.i_q_setpoint){//reset integral part, if no power from throttle signal is wanted
+		if (!MS.i_q_setpoint){//reset integral part, if no power from throttle signal is wanted
 			PI_iq.integral_part=0;
 			PI_id.integral_part=0;
-		}*/
+		}
     }
 
     //if(>0) cadence_counter=0;
@@ -1378,14 +1475,14 @@ void runPIcontrol(void){
 
 	if(!BC_limit_flag){
 	//control iq
-	  PI_iq.recent_value = MS.i_q;
-	  PI_iq.setpoint = MP.reverse*i8_reverse_flag*MS.i_q_setpoint;
+	  PI_iq.recent_value = (float)MS.i_q;
+	  PI_iq.setpoint = (float)(MP.reverse*i8_reverse_flag*MS.i_q_setpoint);
 
 	}
 	else{
 	 //control Battery_Current
-	  PI_iq.recent_value = MP.reverse*i8_reverse_flag*MS.Battery_Current>>6;
-	  PI_iq.setpoint = MP.reverse*i8_reverse_flag*(MP.battery_current_max>>6);
+	  PI_iq.recent_value = (float)(MP.reverse*i8_reverse_flag*(MS.Battery_Current>>6));
+	  PI_iq.setpoint = (float)(MP.reverse*i8_reverse_flag*(MP.battery_current_max>>6));
 
 	}
 	q31_u_q_temp =  PI_control(&PI_iq);
@@ -1592,7 +1689,7 @@ int32_t map (int32_t x, int32_t in_min, int32_t in_max, int32_t out_min, int32_t
     return (x - in_min) * (out_max - out_min) / (in_max - in_min) + out_min;
 }
 
-int32_t map_exp (int32_t x, int32_t in_min, int32_t in_max, int32_t out_min, int32_t out_max)
+float map_exp (int32_t x, int32_t in_min, int32_t in_max, int32_t out_min, int32_t out_max, float pow)
 {
   // if input is smaller/bigger than expected return the min/max out ranges value
   if (x < in_min)
@@ -1602,8 +1699,8 @@ int32_t map_exp (int32_t x, int32_t in_min, int32_t in_max, int32_t out_min, int
 
   else{
 	  float mapped_exp = (float)(x-in_min)/(float)(in_max-in_min);
-	  mapped_exp= powf(mapped_exp,helper_throttle)*out_max;
-	  return (int32_t)mapped_exp;
+	  mapped_exp= powf(mapped_exp,pow)*out_max;
+	  return mapped_exp;
   }
 }
 
@@ -1692,12 +1789,15 @@ int16_t T_NTC(uint16_t ADC) // ADC 12 Bit, 10k NTC, RÃ¼ckgabewert in Â°C
     float A2 = A1 + 1 / (Tn + 273.15);
     float T = (1 / A2) - 273.15;
 	return (int)T; // Rundung
-
 }
 
-int8_t calculate_SOC(uint16_t voltage, uint8_t cells_in_series){ //interpolate from lookup table
+int8_t calculate_SOC_CC(){
+	return (int8_t)((MP.battery_capacity-MP.prev_charge-watt_seconds_used/3600.0f)*100/MP.battery_capacity+1);
+}
+
+int8_t calculate_SOC(uint16_t voltage){ //interpolate from lookup table
 	float voltages[] = {2.5,	2.7, 	2.9,	3,		3.1,	3.2,	3.3,	3.4,	3.5,	3.6,	3.7,	3.8,	3.9,	4,		4.08,	4.12,	4.15,	4.2};
-	float soc_values[] = {0,	2,		7, 		11,		15,		20,		25,		30,		35,		41,		47,		54,		61,		70,		81,		90,		97,		100};
+	float soc_values[] = {0,	2,		5, 		8,		12,		17,		22,		27,		32,		38,		44,		52,		58,		67,		77,		85,		95,		100};
     int length = sizeof(voltages) / sizeof(voltages[0]);
     float cell_voltage = (float)voltage/((float)cells_in_series*1000);
     if (cell_voltage <= voltages[0]) {
@@ -1889,6 +1989,28 @@ void get_current_correction(void){
     bat_I_offset=(bat_I_offset>>4);
 }
 
+float speed_pi_control(int16_t setpoint){
+	float kp=.5;
+	float ki=0.00001;
+	float max_i=50;
+	float out_min=30;
+	float out_max=70;
+	float offset=50;
+	int16_t error;
+	float out;
+
+	error=setpoint-ui16_erps-(int16_t)((float)ui16_erps_acc*0.5);
+	//speed_i-=speed_i*0.0001;
+	speed_i+=(float)error*ki;
+	if(speed_i>max_i) speed_i=max_i;
+	if(speed_i<-max_i/2) speed_i=-max_i/2;
+	out=(float)error*kp+speed_i+offset;
+	if(out>out_max) out=out_max;
+	if(out<out_min) out=out_min;
+
+	return out;
+}
+
 uint16_t update_setpoint(void){
 
 				//calculate iq setpoint
@@ -1899,7 +2021,7 @@ uint16_t update_setpoint(void){
 	            else if(MS.pushassist_flag)
 	            		if(down_button_counter>2000)
 	            			if(MS.Speedx100<400)
-	            				MS.i_q_setpoint_temp=200;
+	            				MS.i_q_setpoint_temp=250;
 	            			else
 	            				MS.i_q_setpoint_temp=100;
 	            		else
@@ -1907,31 +2029,43 @@ uint16_t update_setpoint(void){
 
 	            //calculate setpoint, if brake is not activated
 	            else if(MS.assist_level!=1){
+	            	//for torque override
 					mapped_torque= map(MS.torque_on_crank, MP.TQO_threshold[level_to_array_element[MS.assist_level]], 3300, 0, phase_current_max_scaled);
-					mapped_torque2=map(MS.torque_on_crank, 1000, 3300, 0, 300);
+
+
 					if(MS.assist_level==2)
-						mapped_throttle= map_exp(adc_value[1], MP.throttle_offset, MP.throttle_max, 0, 300);
+						mapped_throttle= (uint16_t)map_exp(adc_value[1], MP.throttle_offset, MP.throttle_max, 0, 300, helper_throttle);
 					else
-						mapped_throttle= map_exp(adc_value[1], MP.throttle_offset, MP.throttle_max, 0, phase_current_max_scaled);
+						mapped_throttle= (uint16_t)map_exp(adc_value[1], MP.throttle_offset, MP.throttle_max, 0, phase_current_max_scaled, helper_throttle);
 
 					if(Backwards_counter<8){//normal ride mode, motor power only if pedals are not turned backwards
-						MS.i_q_setpoint_temp=(uint32_t)((float) (MP.TS_coeff*powf((float)MS.cadence,helper_cadence))*(MS.torque_filtered)*0.0005*interpolate_assistfactor());//factor 0.0005 from various constants
+						MS.i_q_setpoint_temp=(uint32_t)((float) (MP.TS_coeff*powf((float)uint16_cadence_filtered,helper_cadence))*(MS.torque_filtered)*0.0005*interpolate_assistfactor());//factor 0.0005 from various constants
 
 						MS.i_q_setpoint_temp=map_rezi(MS.i_q_setpoint_temp, torque_counter, MP.PAS_timeout, MP.decay_base);
 
-						//start
+						/*if(MS.assist_level==9) // auto mode in boost
+						//	MS.i_q_setpoint_temp=(uint32_t)((float)MS.i_q_setpoint_temp*map_exp(MS.torque_filtered, 0, 3300-tq_threshold, 0, 1, 1.6));
+							MS.i_q_setpoint_temp=(uint32_t)(1.5*(float)MS.i_q_setpoint_temp*(0.2+map_exp(MS.i_q_setpoint_temp, 0, phase_current_max_scaled, 0, 0.8, 1.6)));
+						 */
+						//assist at start
+						mapped_torque2=map(MS.torque_on_crank, TQ_THRESHOLD, 3300, 0, 300*(uint16_t)powf(1.2,level_to_array_element[MS.assist_level]));
 						if(MS.i_q_setpoint_temp<mapped_torque2 && MS.torque_on_crank>tq_threshold && start_flag)	MS.i_q_setpoint_temp=mapped_torque2;
 						if(MS.cadence>=40 || MS.Speedx100>1500) start_flag=0;
 						if(MS.Speedx100<500) start_flag=1;
 
 						//freerun for fixed clutch
 						if(MP.freerun_flag){
-							start_current=30+(int16_t)(start_current_mult/120);
-							if(MS.i_q_setpoint_temp>50) start_flag3=1;
-							if(MS.i_q_setpoint_temp<start_current && start_flag3 && MS.Speedx100>500){
-								if(rotor_speed>3000 && start_current_mult>-3000 && mapped_throttle==0) start_current_mult--;
-								if(rotor_speed<2500 && start_current_mult<3000 && mapped_throttle==0) start_current_mult++;
-								MS.i_q_setpoint_temp=start_current;
+							if(MS.i_q_setpoint_temp>100){
+								start_flag3=1;
+								speed_i=0;
+							}
+							if(MS.Speedx100<800)
+								start_flag3=0;
+							if(start_flag3 && MS.Speedx100>800){
+								if(mapped_throttle==0 && torque_counter>2000)
+									start_current=(uint16_t)speed_pi_control(170);
+								if(MS.i_q_setpoint_temp<start_current)
+									MS.i_q_setpoint_temp=start_current;
 							}
 						}
 
@@ -1944,6 +2078,12 @@ uint16_t update_setpoint(void){
 							MS.i_q_setpoint_temp=mapped_torque;
 						}
 
+						//traction control
+						if(iabs(ui16_erps_acc)>130){
+							MS.i_q_setpoint_temp=0;
+							temp++;
+						}
+
 						//limit setpoint to the max value according to the current setting.
 						if(MS.i_q_setpoint_temp>phase_current_max_scaled)MS.i_q_setpoint_temp = phase_current_max_scaled;
 					}
@@ -1953,11 +2093,16 @@ uint16_t update_setpoint(void){
 					}
 
 					//throttle override
-
 					if(mapped_throttle>MS.i_q_setpoint_temp){
 						MS.i_q_setpoint_temp=mapped_throttle;
 						start_flag3=1;
+						speed_i=0;
 					}
+
+					/*if(MS.u_q){
+						temp5-=temp5>>4;
+						temp5+=((ui16_erps<<10)*_T)/(iabs(MS.u_q)*MS.Voltage); //speed per voltage
+					}*/
 
 					//apply Extended Boost
 					if(Overrun_counter<(MP.Override_Duration*MS.ext_boost_duration)/100&&Backwards_counter<4){
@@ -1978,7 +2123,12 @@ uint16_t update_setpoint(void){
 	            MS.i_q_setpoint_temp=map(voltage_raw_filtered, MP.voltage_min,(MP.voltage_min+176),0,MS.i_q_setpoint_temp);
 
 	            //motor temperature ramp down between 110 and 130°C
-	            MS.i_q_setpoint_temp=map(MS.int_Temperature,110,130,MS.i_q_setpoint_temp,0);
+	            if(MS.int_Temperature>90){
+	            	 MS.i_q_setpoint_temp=map(MS.int_Temperature,90,100,MS.i_q_setpoint_temp,0);
+	            	 alarm_temperature=1;
+	            }
+	            else alarm_temperature=0;
+
 
 	            if(MP.legalflag&&!MS.offroadflag){
 
@@ -1999,25 +2149,25 @@ uint16_t update_setpoint(void){
 						if ((MP.reverse*temp6>>4)>-40)Z_position++;
 						else if ((MP.reverse*temp6>>4)<-50)Z_position--;
 						else {
+							MS.hall_angle_detect_flag=1;
 							MS.i_q_setpoint_temp=0;
 							timer_channel_output_pulse_value_config(TIMER0,TIMER_CH_0,_T>>1);
 							timer_channel_output_pulse_value_config(TIMER0,TIMER_CH_1,_T>>1);
 							timer_channel_output_pulse_value_config(TIMER0,TIMER_CH_2,_T>>1);
 							timer_primary_output_config(TIMER0,DISABLE); //Disable PWM if motor is not turning
+
+							delay_1ms(1000); //wait for pedals reaching standstill
+							if(MP.pas_direction>0)MP.pas_direction=1;
+							else MP.pas_direction=0;
+
 							write_virtual_eeprom();
-							MS.hall_angle_detect_flag=1;
+
 						}
 					}
 
 				}
 
-				//reset integral part to avoid undefined overrun
-				if(!MS.i_q_setpoint_temp&&PI_iq.integral_part){
-					PI_iq.integral_part=0;
-					PI_id.integral_part=0;
-				}
-
-	    		return MS.i_q_setpoint_temp;
+				return MS.i_q_setpoint_temp;
 
 }
 

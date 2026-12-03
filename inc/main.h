@@ -71,13 +71,13 @@ typedef struct
 
 	int32_t       	Voltage;
 	uint32_t       	Speedx100;
-	int32_t         i_d;
-	int32_t         i_q;
-	int32_t 		i_q_setpoint;
-	int32_t 		i_d_setpoint;
+	int32_t       	i_d;
+	int32_t         	i_q;
+	int32_t 			i_q_setpoint;
+	int32_t 			i_d_setpoint;
 	int32_t 		i_setpoint_abs;
-	int32_t 		i_q_setpoint_temp;
-	int32_t 		i_d_setpoint_temp;
+	int32_t 			i_q_setpoint_temp;
+	int32_t 			i_d_setpoint_temp;
 	int32_t         u_d;
 	int32_t         u_q;
 	int32_t         u_abs;
@@ -113,6 +113,7 @@ typedef struct
 	FlagStatus 		button_up_flag;
 	FlagStatus 		button_down_flag;
 	FlagStatus 		brake_active_flag;
+	uint16_t 		error_code;
 
 }MotorState_t;
 
@@ -149,20 +150,24 @@ typedef struct
 	uint8_t 		ext_boost_duration[6];
 	uint8_t 		ext_boost_strength[6];
 
-	uint8_t 		pas_direction; //Undervoltage Recovery field
+	uint16_t 		pas_direction; //Undervoltage Recovery field
 	uint8_t			freerun_flag; //Limp Mode SoC Limit field
+	uint16_t 		battery_capacity;//in Wh
+	int32_t			prev_voltage;//in mV
+	uint16_t		prev_charge;
+	uint8_t			soc_mode;
 
 }MotorParams_t;
 
 typedef struct
 {
-	int16_t       	gain_p;
-	int16_t       	gain_i;
+	float          	gain_p;
+	float         	gain_i;
 	int16_t       	limit_i;
 	int16_t       	limit_output;
-	int16_t       	recent_value;
-	int32_t       	setpoint;
-	int32_t       	integral_part;
+	float       	recent_value;
+	float       	setpoint;
+	float       	integral_part;
 	int16_t       	max_step;
 	int32_t       	out;
 	int8_t       	shift;

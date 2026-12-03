@@ -218,7 +218,10 @@ void processCAN_Rx(MotorParams_t* MP, MotorState_t* MS){
 
 
 	}
-	if(Ext_ID_Rx.command==0x3005){ //jump to bootloader for firmware update
+	//if(Ext_ID_Rx.command==0x3005){ //jump to bootloader for firmware update
+	//jump to bootloader for firmware update, only when the update tool addresses the controller (0x4000, older tools 0x2000).
+	//0x3005 is a broadcast that is also sent while the display is updated, resetting on it cuts the display power.
+	if(Ext_ID_Rx.target==2 && (Ext_ID_Rx.command==0x4000 || Ext_ID_Rx.command==0x2000)){
 		NVIC_SystemReset();
 	}
 }
@@ -254,7 +257,7 @@ void sendCAN_Poll(MotorParams_t* MP, MotorState_t* MS, uint16_t command){
 			transmit_message.tx_ft = CAN_FT_DATA;
 			transmit_message.tx_ff = CAN_FF_EXTENDED;
 			transmit_message.tx_dlen = 8;
-			if((MS->offroadtics)>9){
+			if((MS->offroadtics)>7){
 				transmit_message.tx_data[0] = (MS->offroadtics*100)&0xFF;
 				transmit_message.tx_data[1] = ((MS->offroadtics*100)>>8)&0xFF;
 			}
@@ -283,14 +286,14 @@ void sendCAN_Poll(MotorParams_t* MP, MotorState_t* MS, uint16_t command){
 			if(delay_counter<10)delay_counter++;
 			else{
 				delay_counter=0;
-				distance=(MS->distance_since_startup)-last_kilometer;
-				if(MS->distance_since_startup!=last_distance)display_distance = distance/10;
+				distance=(MS->distance_since_startup/1000)-last_kilometer;
+				if(MS->distance_since_startup/1000!=last_distance)display_distance = distance/10;
 				else{
 					display_distance = 0;
-					last_kilometer=MS->distance_since_startup;
+					last_kilometer=MS->distance_since_startup/1000;
 				}
-				if(distance>1000)last_kilometer=MS->distance_since_startup;
-				last_distance=MS->distance_since_startup;
+				if(distance>1000)last_kilometer=MS->distance_since_startup/1000;
+				last_distance=MS->distance_since_startup/1000;
 			}
 			transmit_message.tx_sfid = 0x00;
 			transmit_message.tx_efid = 0x02F83200;
@@ -336,7 +339,24 @@ void sendCAN_Poll(MotorParams_t* MP, MotorState_t* MS, uint16_t command){
 				}
 			break;
 
+		case 0x6007:
+			/* initialize transmit message */
+			transmit_message.tx_sfid = 0x00;
+			transmit_message.tx_efid = 0x02F86007;
+			transmit_message.tx_ft = CAN_FT_DATA;
+			transmit_message.tx_ff = CAN_FF_EXTENDED;
+			transmit_message.tx_dlen = 2;
+			transmit_message.tx_data[0] = MS->error_code&0xFF;
+			transmit_message.tx_data[1] = (MS->error_code>>8)&0xFF;
 
+			/* transmit message */
+			transmit_mailbox = can_message_transmit(CAN0, &transmit_message);
+			/* waiting for transmit completed */
+			timeout = 0xFFFF;
+			while((CAN_TRANSMIT_OK != can_transmit_states(CAN0, transmit_mailbox)) && (0 != timeout)){
+				timeout--;
+				}
+			break;
 	}//end case
 }
 
